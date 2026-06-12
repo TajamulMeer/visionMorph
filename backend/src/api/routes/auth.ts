@@ -58,6 +58,7 @@ router.post('/sync',
     const uid    = locals.uid;
 
     let user = await userService.getById(uid);
+    const isNewUser = !user;
 
     if (!user) {
       // First ever sign-in — fetch from Firebase Auth and create doc
@@ -133,7 +134,7 @@ router.post('/sync',
       if (Object.keys(updates).length > 0) await userService.update(uid, updates);
     }
 
-    sendSuccess(res, { user, isNewUser: !user });
+    sendSuccess(res, { user, isNewUser });
   }),
 );
 
