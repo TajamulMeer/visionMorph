@@ -60,3 +60,5 @@ coverage/
 .firebase/
 firebase-debug.log
 firestore-debug.log
+
+backend/firebase-service-account.json
