@@ -1,0 +1,167 @@
+rules_version = '2';
+
+// ─────────────────────────────────────────────────────────────────────────────
+// VisionMorph AI — Firebase Storage Security Rules
+//
+// Path structure:
+//   inputs/{uid}/{filename}           — user-uploaded source images
+//   outputs/{uid}/{genId}/{filename}  — AI-generated outputs (CDN + originals)
+//   avatars/{uid}/{filename}          — profile photos
+//   public/{genId}/{filename}         — publicly accessible outputs
+//   templates/{templateId}/{filename} — admin-managed template assets
+//
+// Security principles:
+//   1. Users can ONLY upload to their own uid-prefixed paths
+//   2. Max upload size: 10MB for user uploads, 50MB for AI outputs (backend-only)
+//   3. Only image and video MIME types are accepted from clients
+//   4. Outputs are written exclusively by the backend (Firebase Admin SDK)
+//      → client write access to outputs/ is DENIED
+//   5. Public reads for generated content use CDN URLs, not direct Storage reads
+//      → Storage read access for outputs enforces auth to prevent hotlinking
+// ─────────────────────────────────────────────────────────────────────────────
+
+service firebase.storage {
+  match /b/{bucket}/o {
+
+    // ─────────────────────────────────────────────────────────────────────────
+    // HELPER FUNCTIONS
+    // ─────────────────────────────────────────────────────────────────────────
+
+    function isAuthenticated() {
+      return request.auth != null;
+    }
+
+    function isOwner(uid) {
+      return request.auth != null && request.auth.uid == uid;
+    }
+
+    function isAdmin() {
+      return request.auth != null && request.auth.token.admin == true;
+    }
+
+    // File size check (bytes)
+    function maxSize(mb) {
+      return request.resource.size <= mb * 1024 * 1024;
+    }
+
+    // Only allow image MIME types from user uploads
+    function isImage() {
+      return request.resource.contentType.matches('image/(jpeg|jpg|png|webp|heic|heif|gif)');
+    }
+
+    // Only allow video MIME types (for user-uploaded reference videos)
+    function isVideo() {
+      return request.resource.contentType.matches('video/(mp4|quicktime|mpeg|webm)');
+    }
+
+    function isImageOrVideo() {
+      return isImage() || isVideo();
+    }
+
+    // ─────────────────────────────────────────────────────────────────────────
+    // USER INPUT IMAGES
+    // Path: inputs/{uid}/{filename}
+    //
+    // Read:   user can read their own inputs (for upload progress, verify)
+    // Write:  user can only write to their own uid path; max 10MB; images only
+    // Delete: user can delete their own inputs
+    // ─────────────────────────────────────────────────────────────────────────
+
+    match /inputs/{uid}/{filename} {
+      allow read:   if isOwner(uid);
+      allow create: if isOwner(uid)
+                    && maxSize(10)
+                    && isImage()
+                    && filename.size() <= 200
+                    // Filename must be a UUID pattern to prevent path traversal
+                    && filename.matches('[0-9a-f\\-]+\\.(jpe?g|png|webp|heic|heif)');
+      allow update: if false;    // No in-place updates — delete and re-upload
+      allow delete: if isOwner(uid) || isAdmin();
+    }
+
+    // ─────────────────────────────────────────────────────────────────────────
+    // AI-GENERATED OUTPUTS
+    // Path: outputs/{uid}/{generationId}/{filename}
+    //
+    // Writes come from Firebase Admin SDK (backend) ONLY.
+    // Clients cannot write here — they receive CDN URLs from the API.
+    //
+    // Read: authenticated users can read their own outputs.
+    //       Public outputs are served via Cloudflare CDN, not direct Storage reads.
+    //       Admin can read any output.
+    // ─────────────────────────────────────────────────────────────────────────
+
+    match /outputs/{uid}/{generationId}/{filename} {
+      allow read:   if isOwner(uid) || isAdmin();
+      allow write:  if isAdmin();   // Backend (Admin SDK) writes only
+    }
+
+    // ─────────────────────────────────────────────────────────────────────────
+    // PUBLIC OUTPUTS (CDN-served)
+    // Path: public/{generationId}/{filename}
+    //
+    // These are publicly readable (CDN serves them without auth).
+    // Only the backend writes here.
+    // ─────────────────────────────────────────────────────────────────────────
+
+    match /public/{generationId}/{filename} {
+      allow read:   if true;        // Public — CDN serves these
+      allow write:  if isAdmin();   // Backend only
+    }
+
+    // ─────────────────────────────────────────────────────────────────────────
+    // PROFILE AVATARS
+    // Path: avatars/{uid}/{filename}
+    //
+    // Users can upload their own avatar. Max 5MB. Images only.
+    // Public read (displayed in feeds without auth).
+    // ─────────────────────────────────────────────────────────────────────────
+
+    match /avatars/{uid}/{filename} {
+      allow read:   if true;        // Public — shown in social feeds
+      allow create: if isOwner(uid)
+                    && maxSize(5)
+                    && isImage()
+                    && filename.size() <= 100;
+      allow update: if isOwner(uid)
+                    && maxSize(5)
+                    && isImage();
+      allow delete: if isOwner(uid) || isAdmin();
+    }
+
+    // ─────────────────────────────────────────────────────────────────────────
+    // TEMPLATE ASSETS (admin-managed)
+    // Path: templates/{templateId}/{filename}
+    //
+    // Cover images, example outputs, preview thumbnails for styles.
+    // Read: public (displayed in template browser without auth).
+    // Write: admin only.
+    // ─────────────────────────────────────────────────────────────────────────
+
+    match /templates/{templateId}/{filename} {
+      allow read:   if true;        // Public — template browser is unauthenticated
+      allow write:  if isAdmin();
+    }
+
+    // ─────────────────────────────────────────────────────────────────────────
+    // BRAND ASSETS
+    // Path: brand/{filename}
+    //
+    // Logos, app icons, marketing assets.
+    // ─────────────────────────────────────────────────────────────────────────
+
+    match /brand/{filename} {
+      allow read:   if true;
+      allow write:  if isAdmin();
+    }
+
+    // ─────────────────────────────────────────────────────────────────────────
+    // DENY ALL — safety net
+    // Any path not matched above is denied.
+    // ─────────────────────────────────────────────────────────────────────────
+
+    match /{allPaths=**} {
+      allow read, write: if false;
+    }
+  }
+}

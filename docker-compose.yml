@@ -1,0 +1,286 @@
+# ─────────────────────────────────────────────────────────────────────────────
+# VisionMorph AI — Docker Compose
+#
+# Services:
+#   redis       — BullMQ queues + express-rate-limit store
+#   api         — Express REST API (port 3000)
+#   worker      — BullMQ queue workers (no HTTP)
+#
+# Dev-tools profile (run with --profile dev-tools):
+#   redis-ui    — Redis Insight GUI (port 5540)
+#   bull-board  — BullMQ dashboard (port 3002)
+#
+# Usage:
+#   Development:  docker compose up
+#   Production:   docker compose -f docker-compose.yml -f docker-compose.prod.yml up -d
+#   Dev tools:    docker compose --profile dev-tools up
+# ─────────────────────────────────────────────────────────────────────────────
+
+version: '3.9'
+
+# ─────────────────────────────────────────────────────────────────────────────
+# SHARED ENVIRONMENT (merged into each service)
+# ─────────────────────────────────────────────────────────────────────────────
+x-common-env: &common-env
+  NODE_ENV: ${NODE_ENV:-development}
+  # Firebase
+  FIREBASE_PROJECT_ID:               ${FIREBASE_PROJECT_ID}
+  FIREBASE_STORAGE_BUCKET:           ${FIREBASE_STORAGE_BUCKET}
+  FIREBASE_SERVICE_ACCOUNT_JSON:     ${FIREBASE_SERVICE_ACCOUNT_JSON:-}
+  FIREBASE_SERVICE_ACCOUNT_PATH:     ${FIREBASE_SERVICE_ACCOUNT_PATH:-}
+  # Redis (container hostname resolves via Docker networking)
+  REDIS_URL:                         redis://redis:6379
+  REDIS_TLS:                         "false"
+  # CDN
+  CDN_BASE_URL:                      ${CDN_BASE_URL:-https://cdn.visionmorph.ai}
+  # AI providers
+  REPLICATE_API_TOKEN:               ${REPLICATE_API_TOKEN}
+  REPLICATE_WEBHOOK_URL:             ${REPLICATE_WEBHOOK_URL:-}
+  REPLICATE_WEBHOOK_SECRET:          ${REPLICATE_WEBHOOK_SECRET:-}
+  STABILITY_AI_API_KEY:              ${STABILITY_AI_API_KEY:-}
+  RUNWAYML_API_KEY:                  ${RUNWAYML_API_KEY:-}
+  KLING_ACCESS_KEY:                  ${KLING_ACCESS_KEY:-}
+  KLING_SECRET_KEY:                  ${KLING_SECRET_KEY:-}
+  # Payments
+  STRIPE_SECRET_KEY:                 ${STRIPE_SECRET_KEY}
+  STRIPE_WEBHOOK_SECRET:             ${STRIPE_WEBHOOK_SECRET:-}
+  STRIPE_MONTHLY_PRICE_ID:           ${STRIPE_MONTHLY_PRICE_ID:-}
+  STRIPE_WEEKLY_PRICE_ID:            ${STRIPE_WEEKLY_PRICE_ID:-}
+  STRIPE_YEARLY_PRICE_ID:            ${STRIPE_YEARLY_PRICE_ID:-}
+  RAZORPAY_KEY_ID:                   ${RAZORPAY_KEY_ID:-}
+  RAZORPAY_KEY_SECRET:               ${RAZORPAY_KEY_SECRET:-}
+  RAZORPAY_WEBHOOK_SECRET:           ${RAZORPAY_WEBHOOK_SECRET:-}
+  RAZORPAY_MONTHLY_PLAN_ID:          ${RAZORPAY_MONTHLY_PLAN_ID:-}
+  APPLE_SHARED_SECRET:               ${APPLE_SHARED_SECRET:-}
+  GOOGLE_PLAY_PACKAGE_NAME:          ${GOOGLE_PLAY_PACKAGE_NAME:-com.visionmorph.ai}
+  GOOGLE_PLAY_SERVICE_ACCOUNT_JSON:  ${GOOGLE_PLAY_SERVICE_ACCOUNT_JSON:-}
+  # Analytics
+  POSTHOG_API_KEY:                   ${POSTHOG_API_KEY:-}
+
+# ─────────────────────────────────────────────────────────────────────────────
+# SERVICES
+# ─────────────────────────────────────────────────────────────────────────────
+services:
+
+  # ─── Redis ──────────────────────────────────────────────────────────────────
+  redis:
+    image: redis:7.2-alpine
+    container_name: vm-redis
+    restart: unless-stopped
+    ports:
+      - '${REDIS_PORT:-6379}:6379'
+    volumes:
+      - redis_data:/data
+      - ./infra/redis/redis.conf:/usr/local/etc/redis/redis.conf:ro
+    command: >
+      redis-server /usr/local/etc/redis/redis.conf
+      --appendonly yes
+      --appendfsync everysec
+      --maxmemory ${REDIS_MAXMEMORY:-512mb}
+      --maxmemory-policy allkeys-lru
+      --save 60 1000
+    healthcheck:
+      test: ['CMD', 'redis-cli', 'ping']
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 10s
+    deploy:
+      resources:
+        limits:
+          memory: 600m
+
+  # ─── API Server ─────────────────────────────────────────────────────────────
+  api:
+    build:
+      context: .
+      dockerfile: backend/Dockerfile
+      # Use 'runner' for production; 'builder' for dev hot-reload
+      target: ${DOCKER_TARGET:-runner}
+      args:
+        - NODE_ENV=${NODE_ENV:-development}
+    image: visionmorph-api:${IMAGE_TAG:-latest}
+    container_name: vm-api
+    restart: unless-stopped
+    ports:
+      - '${API_PORT:-3000}:3000'
+    environment:
+      <<: *common-env
+      PORT: '3000'
+      API_VERSION: v1
+      LOG_LEVEL:   ${LOG_LEVEL:-info}
+      # Workers run in separate service — disable here
+      ENABLE_WORKERS: 'false'
+      ENABLE_JOBS:    'true'
+      WEB_APP_URL:    ${WEB_APP_URL:-https://visionmorph.ai}
+      ADMIN_APP_URL:  ${ADMIN_APP_URL:-https://admin.visionmorph.ai}
+      NEXTAUTH_SECRET: ${NEXTAUTH_SECRET:-dev-secret-change-in-production}
+    env_file:
+      - path: ./backend/.env
+        required: false
+    volumes:
+      # Dev only: mount source for hot-reload (tsx watch)
+      - type: bind
+        source: ./backend/src
+        target: /app/backend/src
+        read_only: true
+      - type: bind
+        source: ./packages/shared/src
+        target: /app/packages/shared/src
+        read_only: true
+      # Persist logs
+      - api_logs:/app/logs
+    depends_on:
+      redis:
+        condition: service_healthy
+    command: >
+      sh -c "
+        if [ '${NODE_ENV:-development}' = 'production' ]; then
+          node dist/index.js
+        else
+          yarn workspace @visionmorph/backend dev
+        fi
+      "
+    healthcheck:
+      test:
+        - CMD
+        - node
+        - -e
+        - "require('http').get({hostname:'localhost',port:3000,path:'/health',timeout:8000},r=>process.exit(r.statusCode===200?0:1)).on('error',()=>process.exit(1))"
+      interval: 30s
+      timeout: 10s
+      retries: 5
+      start_period: 40s
+    deploy:
+      resources:
+        limits:
+          memory: 1g
+          cpus: '1.0'
+
+  # ─── Queue Worker ────────────────────────────────────────────────────────────
+  worker:
+    build:
+      context: .
+      dockerfile: backend/Dockerfile
+      target: ${DOCKER_TARGET:-runner}
+    image: visionmorph-api:${IMAGE_TAG:-latest}
+    container_name: vm-worker
+    restart: unless-stopped
+    environment:
+      <<: *common-env
+      PORT: '3001'
+      ENABLE_WORKERS: 'true'
+      ENABLE_JOBS:    'false'
+      # Worker concurrency config
+      PHOTO_WORKER_CONCURRENCY: ${PHOTO_WORKER_CONCURRENCY:-3}
+      VIDEO_WORKER_CONCURRENCY: ${VIDEO_WORKER_CONCURRENCY:-2}
+      WORKER_LOCK_DURATION_MS:  ${WORKER_LOCK_DURATION_MS:-300000}
+      VIDEO_WORKER_LOCK_MS:     ${VIDEO_WORKER_LOCK_MS:-720000}
+    env_file:
+      - path: ./backend/.env
+        required: false
+    volumes:
+      - type: bind
+        source: ./backend/src
+        target: /app/backend/src
+        read_only: true
+        bind:
+          propagation: rprivate
+    depends_on:
+      redis:
+        condition: service_healthy
+    command: >
+      sh -c "
+        if [ '${NODE_ENV:-development}' = 'production' ]; then
+          node dist/services/queue/startWorkers.js
+        else
+          yarn workspace @visionmorph/backend worker
+        fi
+      "
+    healthcheck:
+      # Workers don't serve HTTP; check Redis connectivity instead
+      test:
+        - CMD
+        - node
+        - -e
+        - |
+          const Redis = require('ioredis');
+          const r = new Redis(process.env.REDIS_URL, {maxRetriesPerRequest:1, lazyConnect:true});
+          r.connect().then(() => { r.disconnect(); process.exit(0); }).catch(() => process.exit(1));
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 30s
+    deploy:
+      resources:
+        limits:
+          memory: 2g
+          cpus: '2.0'
+
+  # ─────────────────────────────────────────────────────────────────────────
+  # DEV TOOLS (start with: docker compose --profile dev-tools up)
+  # ─────────────────────────────────────────────────────────────────────────
+
+  # Redis Insight — GUI for inspecting Redis keys, queues, memory
+  redis-ui:
+    image: redislabs/redisinsight:latest
+    container_name: vm-redis-ui
+    restart: unless-stopped
+    ports:
+      - '5540:5540'
+    volumes:
+      - redis_insight_data:/data
+    depends_on:
+      - redis
+    profiles:
+      - dev-tools
+
+  # Bull Board — BullMQ job dashboard
+  bull-board:
+    image: deadly0/bull-board:latest
+    container_name: vm-bull-board
+    restart: unless-stopped
+    ports:
+      - '3002:3000'
+    environment:
+      REDIS_HOST:     redis
+      REDIS_PORT:     '6379'
+      BULL_PREFIX:    'bull'
+    depends_on:
+      - redis
+    profiles:
+      - dev-tools
+
+  # Mailhog — local email catcher for testing notifications
+  mailhog:
+    image: mailhog/mailhog:latest
+    container_name: vm-mailhog
+    restart: unless-stopped
+    ports:
+      - '1025:1025'   # SMTP
+      - '8025:8025'   # Web UI
+    profiles:
+      - dev-tools
+
+# ─────────────────────────────────────────────────────────────────────────────
+# VOLUMES
+# ─────────────────────────────────────────────────────────────────────────────
+volumes:
+  redis_data:
+    driver: local
+    driver_opts:
+      type: none
+      o: bind
+      device: ${REDIS_DATA_PATH:-./.docker/redis}
+  api_logs:
+    driver: local
+  redis_insight_data:
+    driver: local
+
+# ─────────────────────────────────────────────────────────────────────────────
+# NETWORKS
+# ─────────────────────────────────────────────────────────────────────────────
+networks:
+  default:
+    name: visionmorph-net
+    driver: bridge

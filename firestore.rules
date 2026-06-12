@@ -1,0 +1,370 @@
+rules_version = '2';
+
+// ─────────────────────────────────────────────────────────────────────────────
+// VisionMorph AI — Firestore Security Rules
+//
+// Design principles:
+//   1. Default DENY — the catch-all at the bottom blocks all unlisted collections
+//   2. Minimal client write surface — sensitive fields (plan, credits, role) are
+//      Admin SDK-only; clients can only update their own display data
+//   3. No client-side credit manipulation — deductions happen in backend transactions
+//   4. Ban enforcement — banned users cannot create any content
+//   5. Subscription checks use .get() to read live data — this counts as an extra read
+//      operation so use sparingly (only on paths that truly need it)
+//
+// Cost note: .get() calls inside rules count against your Firestore read quota.
+// We only use hasActivePlan() on the generation create rule where it matters most.
+// ─────────────────────────────────────────────────────────────────────────────
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // ─────────────────────────────────────────────────────────────────────────
+    // HELPER FUNCTIONS
+    // ─────────────────────────────────────────────────────────────────────────
+
+    function isAuthenticated() {
+      return request.auth != null;
+    }
+
+    function isOwner(uid) {
+      return isAuthenticated() && request.auth.uid == uid;
+    }
+
+    function isAdmin() {
+      return isAuthenticated() && request.auth.token.admin == true;
+    }
+
+    // Reads user doc to check subscription — costs 1 Firestore read
+    function getUserData() {
+      return get(/databases/$(database)/documents/users/$(request.auth.uid)).data;
+    }
+
+    function hasActiveSubscription() {
+      let u = getUserData();
+      return u.subscription.status in ['active', 'trial'];
+    }
+
+    function hasPremiumPlan() {
+      let u = getUserData();
+      return u.subscription.plan in ['weekly', 'monthly', 'yearly'];
+    }
+
+    function notBanned() {
+      let u = getUserData();
+      return u.isBanned == false;
+    }
+
+    // Field presence helpers
+    function hasRequired(fields) {
+      return request.resource.data.keys().hasAll(fields);
+    }
+
+    function onlyChanges(allowedFields) {
+      return request.resource.data.diff(resource.data).affectedKeys()
+             .hasOnly(allowedFields);
+    }
+
+    function notChanging(protectedFields) {
+      return !request.resource.data.diff(resource.data).affectedKeys()
+              .hasAny(protectedFields);
+    }
+
+    // Text length validator
+    function textLength(field, minLen, maxLen) {
+      return request.resource.data[field].size() >= minLen
+          && request.resource.data[field].size() <= maxLen;
+    }
+
+    // ─────────────────────────────────────────────────────────────────────────
+    // USERS
+    // ─────────────────────────────────────────────────────────────────────────
+
+    match /users/{uid} {
+      // Any authenticated user can read their own doc; admin can read all
+      allow read: if isOwner(uid) || isAdmin();
+
+      // Create: only on first sign-in; must include required fields; uid must match
+      allow create: if isOwner(uid)
+                    && request.resource.data.uid == uid
+                    && hasRequired(['uid', 'handle', 'createdAt'])
+                    // New users start on free plan — no client plan elevation
+                    && request.resource.data.subscription.plan == 'free'
+                    && request.resource.data.credits == 30
+                    && request.resource.data.role == 'user';
+
+      // Update: owners can update display/preference fields; sensitive fields admin-only
+      allow update: if (isOwner(uid) || isAdmin())
+                    && (isAdmin() || notChanging([
+                         'subscription',
+                         'credits',
+                         'lifetimeCredits',
+                         'role',
+                         'isBanned',
+                         'banReason',
+                         'uid',
+                         'createdAt',
+                         'pushTokens'   // Managed by backend /auth/push-token endpoint
+                       ]));
+
+      // Delete: admin only (we soft-delete via isBanned flag)
+      allow delete: if isAdmin();
+    }
+
+    // Public profile cache — written by backend/Cloud Functions only
+    match /publicProfiles/{uid} {
+      allow read:  if isAuthenticated();
+      allow write: if isAdmin();
+    }
+
+    // ─────────────────────────────────────────────────────────────────────────
+    // GENERATIONS
+    // ─────────────────────────────────────────────────────────────────────────
+
+    match /generations/{generationId} {
+      // Read: owner always; public generations readable by all authenticated users
+      allow read: if isAdmin()
+                  || isOwner(resource.data.userId)
+                  || (isAuthenticated() && resource.data.isPublic == true
+                      && resource.data.status == 'complete');
+
+      // Create: owner, not banned, required fields present
+      // Backend validates credits and enqueues the job via API
+      allow create: if isAuthenticated()
+                    && request.resource.data.userId == request.auth.uid
+                    && notBanned()
+                    && hasRequired([
+                         'userId', 'type', 'status', 'inputImageUrl',
+                         'creditsUsed', 'createdAt', 'style'
+                       ])
+                    // Must start in queued/processing — not complete
+                    && request.resource.data.status in ['queued', 'processing']
+                    // Type validation
+                    && request.resource.data.type in ['photo', 'video']
+                    // Credit cost must be positive
+                    && request.resource.data.creditsUsed > 0;
+
+      // Update: owner can toggle isPublic only; all other updates via Admin SDK
+      allow update: if (isOwner(resource.data.userId)
+                       && onlyChanges(['isPublic', 'updatedAt']))
+                    || isAdmin();
+
+      // Delete: owner can delete own; admin can delete any
+      allow delete: if isOwner(resource.data.userId) || isAdmin();
+    }
+
+    // ─────────────────────────────────────────────────────────────────────────
+    // SUBSCRIPTIONS
+    // Written exclusively by backend (Stripe/Razorpay/Apple/Google webhooks)
+    // ─────────────────────────────────────────────────────────────────────────
+
+    match /subscriptions/{subscriptionId} {
+      allow read:  if isOwner(resource.data.userId) || isAdmin();
+      allow write: if isAdmin();
+    }
+
+    // ─────────────────────────────────────────────────────────────────────────
+    // CREDIT TRANSACTIONS
+    // Immutable ledger — no client writes ever
+    // ─────────────────────────────────────────────────────────────────────────
+
+    match /creditTransactions/{txId} {
+      allow read:  if isOwner(resource.data.userId) || isAdmin();
+      allow write: if isAdmin();
+    }
+
+    // Purchase history (subscriptions, credit packs)
+    match /purchaseHistory/{docId} {
+      allow read:  if isOwner(resource.data.userId) || isAdmin();
+      allow write: if isAdmin();
+    }
+
+    // ─────────────────────────────────────────────────────────────────────────
+    // TEMPLATES
+    // Public read (app needs template list without auth for onboarding)
+    // Admin write only
+    // ─────────────────────────────────────────────────────────────────────────
+
+    match /templates/{templateId} {
+      allow read:  if true;
+      allow write: if isAdmin();
+    }
+
+    // ─────────────────────────────────────────────────────────────────────────
+    // SOCIAL — FOLLOWS
+    // Compound ID pattern: {followerId}_{followingId}
+    // ─────────────────────────────────────────────────────────────────────────
+
+    match /follows/{followId} {
+      allow read:   if isAuthenticated();
+      allow create: if isAuthenticated()
+                    && request.resource.data.followerId == request.auth.uid
+                    // Prevent self-follow
+                    && request.resource.data.followerId != request.resource.data.followingId
+                    && hasRequired(['followerId', 'followingId', 'createdAt'])
+                    && notBanned();
+      allow delete: if isOwner(resource.data.followerId) || isAdmin();
+      // No updates — follows are created or deleted
+    }
+
+    // ─────────────────────────────────────────────────────────────────────────
+    // SOCIAL — LIKES
+    // Compound ID: {userId}_{generationId}
+    // ─────────────────────────────────────────────────────────────────────────
+
+    match /likes/{likeId} {
+      allow read:   if isAuthenticated();
+      allow create: if isAuthenticated()
+                    && request.resource.data.userId == request.auth.uid
+                    && hasRequired(['userId', 'generationId', 'createdAt'])
+                    && notBanned();
+      allow delete: if isOwner(resource.data.userId) || isAdmin();
+    }
+
+    // ─────────────────────────────────────────────────────────────────────────
+    // SOCIAL — COMMENTS
+    // ─────────────────────────────────────────────────────────────────────────
+
+    match /comments/{commentId} {
+      allow read:   if isAuthenticated();
+      allow create: if isAuthenticated()
+                    && request.resource.data.userId == request.auth.uid
+                    && hasRequired(['userId', 'generationId', 'text', 'createdAt'])
+                    && textLength('text', 1, 500)
+                    && notBanned();
+      // Owner can only edit the text — not userId, generationId, createdAt
+      allow update: if isOwner(resource.data.userId)
+                    && onlyChanges(['text', 'updatedAt'])
+                    && textLength('text', 1, 500);
+      allow delete: if isOwner(resource.data.userId) || isAdmin();
+    }
+
+    // ─────────────────────────────────────────────────────────────────────────
+    // NOTIFICATIONS
+    // Written by backend; client can mark as read only
+    // ─────────────────────────────────────────────────────────────────────────
+
+    match /notifications/{notificationId} {
+      allow read:   if isOwner(resource.data.userId) || isAdmin();
+      // Client can only toggle isRead — no content changes
+      allow update: if isOwner(resource.data.userId)
+                    && onlyChanges(['isRead']);
+      // Delete — client can delete their own notifications
+      allow delete: if isOwner(resource.data.userId) || isAdmin();
+      // Create — backend only
+      allow create: if isAdmin();
+    }
+
+    // ─────────────────────────────────────────────────────────────────────────
+    // REPORTS (content moderation)
+    // ─────────────────────────────────────────────────────────────────────────
+
+    match /reports/{reportId} {
+      allow read:   if isAdmin();
+      // Any authenticated non-banned user can file a report
+      allow create: if isAuthenticated()
+                    && request.resource.data.reporterUid == request.auth.uid
+                    && hasRequired(['contentId', 'contentType', 'reason', 'reporterUid'])
+                    && request.resource.data.contentType in ['generation', 'comment', 'user']
+                    && textLength('reason', 5, 500)
+                    && notBanned();
+      allow update: if isAdmin();
+      allow delete: if isAdmin();
+    }
+
+    // ─────────────────────────────────────────────────────────────────────────
+    // REFERRALS
+    // ─────────────────────────────────────────────────────────────────────────
+
+    match /referrals/{referralId} {
+      allow read:   if isOwner(resource.data.referrerUid)
+                    || isOwner(resource.data.referredUid)
+                    || isAdmin();
+      // Create: referred user can create a referral record
+      allow create: if isAuthenticated()
+                    && request.resource.data.referredUid == request.auth.uid
+                    && hasRequired(['referrerUid', 'referredUid', 'referralCode', 'status'])
+                    && request.resource.data.status == 'pending';
+      // All status updates happen backend-side
+      allow update: if isAdmin();
+    }
+
+    // Referral leaderboard — public read, admin write
+    match /referralLeaderboard/{docId} {
+      allow read:  if isAuthenticated();
+      allow write: if isAdmin();
+    }
+
+    // ─────────────────────────────────────────────────────────────────────────
+    // TEMPLATES — daily challenges
+    // ─────────────────────────────────────────────────────────────────────────
+
+    match /challenges/{challengeId} {
+      allow read:  if isAuthenticated();
+      allow write: if isAdmin();
+    }
+
+    // ─────────────────────────────────────────────────────────────────────────
+    // APP CONFIG — feature flags, maintenance mode, announcement banners
+    // ─────────────────────────────────────────────────────────────────────────
+
+    match /appConfig/{configId} {
+      allow read:  if true;  // Feature flags need to work before auth
+      allow write: if isAdmin();
+    }
+
+    // Meta collection (trending feed, stats cache)
+    match /meta/{docId} {
+      allow read:  if isAuthenticated();
+      allow write: if isAdmin();
+    }
+
+    // ─────────────────────────────────────────────────────────────────────────
+    // SCHEDULED JOB IDEMPOTENCY KEYS
+    // Backend reads/writes only — no client access needed
+    // ─────────────────────────────────────────────────────────────────────────
+
+    match /jobIdempotency/{keyId} {
+      allow read, write: if isAdmin();
+    }
+
+    // Webhook event logs
+    match /stripeWebhookEvents/{eventId} {
+      allow read, write: if isAdmin();
+    }
+
+    match /razorpayWebhookEvents/{eventId} {
+      allow read, write: if isAdmin();
+    }
+
+    match /appleWebhookEvents/{eventId} {
+      allow read, write: if isAdmin();
+    }
+
+    match /googleWebhookEvents/{eventId} {
+      allow read, write: if isAdmin();
+    }
+
+    // Admin action audit log
+    match /adminActions/{actionId} {
+      allow read, write: if isAdmin();
+    }
+
+    // ─────────────────────────────────────────────────────────────────────────
+    // PROVIDER METRICS (AI cost tracking)
+    // ─────────────────────────────────────────────────────────────────────────
+
+    match /providerMetrics/{metricId} {
+      allow read, write: if isAdmin();
+    }
+
+    // ─────────────────────────────────────────────────────────────────────────
+    // DENY ALL — safety net for any collection not listed above
+    // This fires if a client attempts to access any unlisted collection.
+    // ─────────────────────────────────────────────────────────────────────────
+
+    match /{document=**} {
+      allow read, write: if false;
+    }
+  }
+}

@@ -1,0 +1,113 @@
+# ─────────────────────────────────────────────────────────────────────────────
+# VisionMorph AI — Railway Deployment Configuration
+#
+# Deploys three services from the same monorepo:
+#   api     — Express REST API (public, port 3000)
+#   worker  — BullMQ workers (private, no HTTP)
+#   admin   — Next.js admin dashboard (port 3001)
+#
+# Railway reads this file automatically when you run `railway up`
+# or on every push to the configured branch.
+#
+# Environment variables are managed in the Railway dashboard.
+# The variables defined in docker-compose.yml x-common-env
+# must be set in Railway > Project > Variables.
+#
+# Docs: https://docs.railway.app/reference/config-as-code
+# ─────────────────────────────────────────────────────────────────────────────
+
+[build]
+  # Build the Docker image from the monorepo root
+  builder          = "DOCKERFILE"
+  dockerfilePath   = "backend/Dockerfile"
+  buildCommand     = ""   # Handled inside Dockerfile
+
+[deploy]
+  # Default start command (overridden per service below)
+  startCommand         = "node dist/index.js"
+  restartPolicyType    = "ON_FAILURE"
+  restartPolicyMaxRetries = 5
+  sleepApplication     = false
+  numReplicas          = 1
+
+  # Health check — Railway will route traffic only when this returns 200
+  healthcheckPath      = "/health"
+  healthcheckTimeout   = 30
+
+# ─────────────────────────────────────────────────────────────────────────────
+# SERVICE: api
+# Public-facing REST API server
+# ─────────────────────────────────────────────────────────────────────────────
+
+[[services]]
+  name = "api"
+
+  [services.build]
+    builder          = "DOCKERFILE"
+    dockerfilePath   = "backend/Dockerfile"
+
+  [services.deploy]
+    startCommand         = "node dist/index.js"
+    healthcheckPath      = "/health"
+    healthcheckTimeout   = 30
+    restartPolicyType    = "ON_FAILURE"
+    restartPolicyMaxRetries = 5
+    numReplicas          = 1
+
+  # Environment overrides for the api service
+  # (Base variables inherited from Railway project variables)
+  [[services.variables]]
+    name  = "ENABLE_WORKERS"
+    value = "false"
+
+  [[services.variables]]
+    name  = "ENABLE_JOBS"
+    value = "true"
+
+  [[services.variables]]
+    name  = "PORT"
+    value = "3000"
+
+# ─────────────────────────────────────────────────────────────────────────────
+# SERVICE: worker
+# BullMQ queue processor — no inbound HTTP
+# Requires more memory than API (AI image downloads)
+# ─────────────────────────────────────────────────────────────────────────────
+
+[[services]]
+  name = "worker"
+
+  [services.build]
+    builder          = "DOCKERFILE"
+    dockerfilePath   = "backend/Dockerfile"
+
+  [services.deploy]
+    startCommand         = "node dist/services/queue/startWorkers.js"
+    restartPolicyType    = "ON_FAILURE"
+    restartPolicyMaxRetries = 3
+    # Workers don't serve HTTP — no healthcheck path
+    numReplicas          = 1
+
+  [[services.variables]]
+    name  = "ENABLE_WORKERS"
+    value = "true"
+
+  [[services.variables]]
+    name  = "ENABLE_JOBS"
+    value = "false"
+
+  [[services.variables]]
+    name  = "PHOTO_WORKER_CONCURRENCY"
+    value = "3"
+
+  [[services.variables]]
+    name  = "VIDEO_WORKER_CONCURRENCY"
+    value = "2"
+
+  [[services.variables]]
+    name  = "WORKER_LOCK_DURATION_MS"
+    value = "300000"
+
+  [[services.variables]]
+    name  = "VIDEO_WORKER_LOCK_MS"
+    value = "720000"

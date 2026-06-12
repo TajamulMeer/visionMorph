@@ -1,0 +1,440 @@
+{
+  "indexes": [
+
+    // ─────────────────────────────────────────────────────────────────────────
+    // GENERATIONS
+    // ─────────────────────────────────────────────────────────────────────────
+
+    // User's own generation history, sorted newest first
+    {
+      "collectionGroup": "generations",
+      "queryScope": "COLLECTION",
+      "fields": [
+        { "fieldPath": "userId",    "order": "ASCENDING" },
+        { "fieldPath": "createdAt", "order": "DESCENDING" }
+      ]
+    },
+
+    // User's generations filtered by type
+    {
+      "collectionGroup": "generations",
+      "queryScope": "COLLECTION",
+      "fields": [
+        { "fieldPath": "userId",    "order": "ASCENDING" },
+        { "fieldPath": "type",      "order": "ASCENDING" },
+        { "fieldPath": "createdAt", "order": "DESCENDING" }
+      ]
+    },
+
+    // User's generations filtered by status
+    {
+      "collectionGroup": "generations",
+      "queryScope": "COLLECTION",
+      "fields": [
+        { "fieldPath": "userId",    "order": "ASCENDING" },
+        { "fieldPath": "status",    "order": "ASCENDING" },
+        { "fieldPath": "createdAt", "order": "DESCENDING" }
+      ]
+    },
+
+    // Public gallery — newest first (discover feed)
+    {
+      "collectionGroup": "generations",
+      "queryScope": "COLLECTION",
+      "fields": [
+        { "fieldPath": "isPublic",  "order": "ASCENDING" },
+        { "fieldPath": "status",    "order": "ASCENDING" },
+        { "fieldPath": "createdAt", "order": "DESCENDING" }
+      ]
+    },
+
+    // Public gallery — most liked (trending)
+    {
+      "collectionGroup": "generations",
+      "queryScope": "COLLECTION",
+      "fields": [
+        { "fieldPath": "isPublic",  "order": "ASCENDING" },
+        { "fieldPath": "status",    "order": "ASCENDING" },
+        { "fieldPath": "likes",     "order": "DESCENDING" }
+      ]
+    },
+
+    // Public gallery filtered by category (discover by style)
+    {
+      "collectionGroup": "generations",
+      "queryScope": "COLLECTION",
+      "fields": [
+        { "fieldPath": "isPublic",        "order": "ASCENDING" },
+        { "fieldPath": "status",          "order": "ASCENDING" },
+        { "fieldPath": "style.category",  "order": "ASCENDING" },
+        { "fieldPath": "createdAt",       "order": "DESCENDING" }
+      ]
+    },
+
+    // Public gallery by category, most liked
+    {
+      "collectionGroup": "generations",
+      "queryScope": "COLLECTION",
+      "fields": [
+        { "fieldPath": "isPublic",        "order": "ASCENDING" },
+        { "fieldPath": "status",          "order": "ASCENDING" },
+        { "fieldPath": "style.category",  "order": "ASCENDING" },
+        { "fieldPath": "likes",           "order": "DESCENDING" }
+      ]
+    },
+
+    // Public gallery filtered by type (photo vs video)
+    {
+      "collectionGroup": "generations",
+      "queryScope": "COLLECTION",
+      "fields": [
+        { "fieldPath": "isPublic",  "order": "ASCENDING" },
+        { "fieldPath": "status",    "order": "ASCENDING" },
+        { "fieldPath": "type",      "order": "ASCENDING" },
+        { "fieldPath": "createdAt", "order": "DESCENDING" }
+      ]
+    },
+
+    // Admin moderation: recent public generations
+    {
+      "collectionGroup": "generations",
+      "queryScope": "COLLECTION",
+      "fields": [
+        { "fieldPath": "isPublic",  "order": "ASCENDING" },
+        { "fieldPath": "createdAt", "order": "DESCENDING" }
+      ]
+    },
+
+    // Trending 24h: public + complete + createdAt + likes
+    {
+      "collectionGroup": "generations",
+      "queryScope": "COLLECTION",
+      "fields": [
+        { "fieldPath": "isPublic",  "order": "ASCENDING" },
+        { "fieldPath": "status",    "order": "ASCENDING" },
+        { "fieldPath": "createdAt", "order": "ASCENDING" },
+        { "fieldPath": "likes",     "order": "DESCENDING" }
+      ]
+    },
+
+    // ─────────────────────────────────────────────────────────────────────────
+    // USERS
+    // ─────────────────────────────────────────────────────────────────────────
+
+    // Admin: users by plan + createdAt
+    {
+      "collectionGroup": "users",
+      "queryScope": "COLLECTION",
+      "fields": [
+        { "fieldPath": "subscription.plan",   "order": "ASCENDING" },
+        { "fieldPath": "createdAt",           "order": "DESCENDING" }
+      ]
+    },
+
+    // Admin: users by plan + status
+    {
+      "collectionGroup": "users",
+      "queryScope": "COLLECTION",
+      "fields": [
+        { "fieldPath": "subscription.plan",   "order": "ASCENDING" },
+        { "fieldPath": "subscription.status", "order": "ASCENDING" },
+        { "fieldPath": "createdAt",           "order": "DESCENDING" }
+      ]
+    },
+
+    // Admin: users by status
+    {
+      "collectionGroup": "users",
+      "queryScope": "COLLECTION",
+      "fields": [
+        { "fieldPath": "subscription.status", "order": "ASCENDING" },
+        { "fieldPath": "createdAt",           "order": "DESCENDING" }
+      ]
+    },
+
+    // Active subscribers (premium plans + active status)
+    {
+      "collectionGroup": "users",
+      "queryScope": "COLLECTION",
+      "fields": [
+        { "fieldPath": "subscription.plan",   "order": "ASCENDING" },
+        { "fieldPath": "subscription.status", "order": "ASCENDING" },
+        { "fieldPath": "subscription.currentPeriodEnd", "order": "ASCENDING" }
+      ]
+    },
+
+    // Admin: banned users
+    {
+      "collectionGroup": "users",
+      "queryScope": "COLLECTION",
+      "fields": [
+        { "fieldPath": "isBanned",  "order": "ASCENDING" },
+        { "fieldPath": "createdAt", "order": "DESCENDING" }
+      ]
+    },
+
+    // DAU/MAU queries (lastActiveAt filter)
+    {
+      "collectionGroup": "users",
+      "queryScope": "COLLECTION",
+      "fields": [
+        { "fieldPath": "lastActiveAt", "order": "DESCENDING" }
+      ]
+    },
+
+    // Trial users with trialEndAt (for expiry jobs)
+    {
+      "collectionGroup": "users",
+      "queryScope": "COLLECTION",
+      "fields": [
+        { "fieldPath": "subscription.status",   "order": "ASCENDING" },
+        { "fieldPath": "subscription.trialEndAt", "order": "ASCENDING" }
+      ]
+    },
+
+    // Daily streak check: streak.current > 0 + streak.lastClaimedAt
+    {
+      "collectionGroup": "users",
+      "queryScope": "COLLECTION",
+      "fields": [
+        { "fieldPath": "streak.current",       "order": "ASCENDING" },
+        { "fieldPath": "streak.lastClaimedAt", "order": "ASCENDING" }
+      ]
+    },
+
+    // Low credits alert: free plan + credits range
+    {
+      "collectionGroup": "users",
+      "queryScope": "COLLECTION",
+      "fields": [
+        { "fieldPath": "subscription.plan", "order": "ASCENDING" },
+        { "fieldPath": "credits",           "order": "ASCENDING" },
+        { "fieldPath": "lastActiveAt",      "order": "DESCENDING" }
+      ]
+    },
+
+    // Cancelled subscriptions within time range (churn calculation)
+    {
+      "collectionGroup": "users",
+      "queryScope": "COLLECTION",
+      "fields": [
+        { "fieldPath": "subscription.status",      "order": "ASCENDING" },
+        { "fieldPath": "subscription.cancelledAt", "order": "DESCENDING" }
+      ]
+    },
+
+    // ─────────────────────────────────────────────────────────────────────────
+    // FOLLOWS
+    // ─────────────────────────────────────────────────────────────────────────
+
+    // Who is following a user (follower list)
+    {
+      "collectionGroup": "follows",
+      "queryScope": "COLLECTION",
+      "fields": [
+        { "fieldPath": "followingId", "order": "ASCENDING" },
+        { "fieldPath": "createdAt",   "order": "DESCENDING" }
+      ]
+    },
+
+    // Who a user is following (following list)
+    {
+      "collectionGroup": "follows",
+      "queryScope": "COLLECTION",
+      "fields": [
+        { "fieldPath": "followerId", "order": "ASCENDING" },
+        { "fieldPath": "createdAt",  "order": "DESCENDING" }
+      ]
+    },
+
+    // ─────────────────────────────────────────────────────────────────────────
+    // COMMENTS
+    // ─────────────────────────────────────────────────────────────────────────
+
+    // Comments on a generation, newest first
+    {
+      "collectionGroup": "comments",
+      "queryScope": "COLLECTION",
+      "fields": [
+        { "fieldPath": "generationId", "order": "ASCENDING" },
+        { "fieldPath": "createdAt",    "order": "DESCENDING" }
+      ]
+    },
+
+    // ─────────────────────────────────────────────────────────────────────────
+    // NOTIFICATIONS
+    // ─────────────────────────────────────────────────────────────────────────
+
+    // User notifications, newest first
+    {
+      "collectionGroup": "notifications",
+      "queryScope": "COLLECTION",
+      "fields": [
+        { "fieldPath": "userId",    "order": "ASCENDING" },
+        { "fieldPath": "createdAt", "order": "DESCENDING" }
+      ]
+    },
+
+    // Unread notifications for a user
+    {
+      "collectionGroup": "notifications",
+      "queryScope": "COLLECTION",
+      "fields": [
+        { "fieldPath": "userId",    "order": "ASCENDING" },
+        { "fieldPath": "isRead",    "order": "ASCENDING" },
+        { "fieldPath": "createdAt", "order": "DESCENDING" }
+      ]
+    },
+
+    // Cleanup job: old read notifications
+    {
+      "collectionGroup": "notifications",
+      "queryScope": "COLLECTION",
+      "fields": [
+        { "fieldPath": "isRead",    "order": "ASCENDING" },
+        { "fieldPath": "createdAt", "order": "ASCENDING" }
+      ]
+    },
+
+    // ─────────────────────────────────────────────────────────────────────────
+    // CREDIT TRANSACTIONS
+    // ─────────────────────────────────────────────────────────────────────────
+
+    // User transaction history (wallet screen)
+    {
+      "collectionGroup": "creditTransactions",
+      "queryScope": "COLLECTION",
+      "fields": [
+        { "fieldPath": "userId",    "order": "ASCENDING" },
+        { "fieldPath": "createdAt", "order": "DESCENDING" }
+      ]
+    },
+
+    // Idempotency key lookup
+    {
+      "collectionGroup": "creditTransactions",
+      "queryScope": "COLLECTION",
+      "fields": [
+        { "fieldPath": "idempotencyKey", "order": "ASCENDING" }
+      ]
+    },
+
+    // ─────────────────────────────────────────────────────────────────────────
+    // SUBSCRIPTIONS (history collection)
+    // ─────────────────────────────────────────────────────────────────────────
+
+    // Recent subscriptions for MRR calculation
+    {
+      "collectionGroup": "subscriptions",
+      "queryScope": "COLLECTION",
+      "fields": [
+        { "fieldPath": "platform",  "order": "ASCENDING" },
+        { "fieldPath": "createdAt", "order": "DESCENDING" }
+      ]
+    },
+
+    // Trial conversions
+    {
+      "collectionGroup": "subscriptions",
+      "queryScope": "COLLECTION",
+      "fields": [
+        { "fieldPath": "isTrial",   "order": "ASCENDING" },
+        { "fieldPath": "createdAt", "order": "DESCENDING" }
+      ]
+    },
+
+    // ─────────────────────────────────────────────────────────────────────────
+    // REPORTS (moderation)
+    // ─────────────────────────────────────────────────────────────────────────
+
+    // Pending reports by content type
+    {
+      "collectionGroup": "reports",
+      "queryScope": "COLLECTION",
+      "fields": [
+        { "fieldPath": "contentType", "order": "ASCENDING" },
+        { "fieldPath": "status",      "order": "ASCENDING" },
+        { "fieldPath": "createdAt",   "order": "DESCENDING" }
+      ]
+    },
+
+    // Reports for a specific piece of content
+    {
+      "collectionGroup": "reports",
+      "queryScope": "COLLECTION",
+      "fields": [
+        { "fieldPath": "contentId", "order": "ASCENDING" },
+        { "fieldPath": "status",    "order": "ASCENDING" }
+      ]
+    },
+
+    // ─────────────────────────────────────────────────────────────────────────
+    // PURCHASE HISTORY
+    // ─────────────────────────────────────────────────────────────────────────
+
+    {
+      "collectionGroup": "purchaseHistory",
+      "queryScope": "COLLECTION",
+      "fields": [
+        { "fieldPath": "userId",    "order": "ASCENDING" },
+        { "fieldPath": "createdAt", "order": "DESCENDING" }
+      ]
+    },
+
+    // ─────────────────────────────────────────────────────────────────────────
+    // REFERRALS
+    // ─────────────────────────────────────────────────────────────────────────
+
+    // Referrals made by a user
+    {
+      "collectionGroup": "referrals",
+      "queryScope": "COLLECTION",
+      "fields": [
+        { "fieldPath": "referrerUid", "order": "ASCENDING" },
+        { "fieldPath": "createdAt",   "order": "DESCENDING" }
+      ]
+    },
+
+    // Provider metrics for cost dashboard
+    {
+      "collectionGroup": "providerMetrics",
+      "queryScope": "COLLECTION",
+      "fields": [
+        { "fieldPath": "provider",  "order": "ASCENDING" },
+        { "fieldPath": "createdAt", "order": "DESCENDING" }
+      ]
+    }
+
+  ],
+
+  "fieldOverrides": [
+
+    // Disable unused single-field indexes to reduce write overhead
+    // (Firestore auto-indexes every field; these are noisy and rarely queried alone)
+
+    {
+      "collectionGroup": "creditTransactions",
+      "fieldPath": "idempotencyKey",
+      "indexes": [
+        { "order": "ASCENDING",  "queryScope": "COLLECTION" }
+      ]
+    },
+
+    {
+      "collectionGroup": "generations",
+      "fieldPath": "providerJobId",
+      "indexes": [
+        { "order": "ASCENDING",  "queryScope": "COLLECTION" }
+      ]
+    },
+
+    {
+      "collectionGroup": "users",
+      "fieldPath": "pushTokens",
+      "indexes": [
+        { "arrayConfig": "CONTAINS", "queryScope": "COLLECTION" }
+      ]
+    }
+
+  ]
+}

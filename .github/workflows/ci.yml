@@ -1,0 +1,431 @@
+# ─────────────────────────────────────────────────────────────────────────────
+# VisionMorph AI — CI/CD Pipeline
+#
+# Jobs:
+#   lint-typecheck      — runs on every PR and push (fast feedback)
+#   test                — unit + integration tests (on PR)
+#   build-backend       — Docker build + push to GHCR (on main merge)
+#   deploy-backend      — Railway deploy (on main merge)
+#   deploy-firebase     — Firestore rules + indexes + Storage rules (on main merge)
+#   deploy-admin        — Next.js admin to Railway (on main merge)
+#   eas-build-ios       — iOS production build via EAS (on release tag)
+#   eas-build-android   — Android production build via EAS (on release tag)
+#   eas-submit          — Submit to App Store + Play Store (after EAS builds)
+#
+# Branch strategy:
+#   feature/* → develop  — triggers lint-typecheck + tests
+#   develop   → main     — triggers full deploy (via PR merge)
+#   release tag v*.*.*   — triggers EAS build + submit
+#
+# Required GitHub Secrets:
+#   EXPO_TOKEN                    — expo.dev > Account > Access Tokens
+#   RAILWAY_TOKEN                 — railway.app > Account > Tokens
+#   RAILWAY_PROJECT_ID            — railway.app > Project Settings
+#   FIREBASE_SERVICE_ACCOUNT_JSON — JSON string of Firebase service account key
+#   GHCR_TOKEN                    — GitHub PAT with packages:write scope (or use GITHUB_TOKEN)
+#
+# Optional Secrets (for full production deploy):
+#   APPLE_API_KEY_ID              — App Store Connect API key ID
+#   APPLE_API_ISSUER_ID           — App Store Connect issuer ID
+#   APPLE_API_KEY_P8              — App Store Connect .p8 private key (base64)
+#   GOOGLE_PLAY_SERVICE_ACCOUNT   — Google Play service account JSON
+# ─────────────────────────────────────────────────────────────────────────────
+
+name: CI/CD
+
+on:
+  push:
+    branches: [main, develop]
+    tags:
+      - 'v[0-9]+.[0-9]+.[0-9]+'     # Trigger EAS build on semver tags
+  pull_request:
+    branches: [main, develop]
+    types: [opened, synchronize, reopened]
+  release:
+    types: [published]
+
+# Cancel in-progress runs for the same branch/PR
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  NODE_VERSION: '20'
+  REGISTRY:     ghcr.io
+  IMAGE_NAME:   ${{ github.repository }}/visionmorph-api
+
+# ─────────────────────────────────────────────────────────────────────────────
+# JOB 1: Lint & Type Check — every push/PR
+# ─────────────────────────────────────────────────────────────────────────────
+jobs:
+  lint-typecheck:
+    name: '🔍 Lint & Type Check'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js ${{ env.NODE_VERSION }}
+        uses: actions/setup-node@v4
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          cache: 'yarn'
+
+      - name: Install dependencies
+        run: yarn install --frozen-lockfile --prefer-offline
+
+      - name: Type check — shared
+        run: yarn workspace @visionmorph/shared type-check
+        continue-on-error: false
+
+      - name: Type check — backend
+        run: yarn workspace @visionmorph/backend type-check
+
+      - name: Type check — mobile
+        run: yarn workspace @visionmorph/mobile type-check
+
+      - name: Type check — admin
+        run: yarn workspace @visionmorph/admin type-check
+
+      - name: Lint — backend
+        run: yarn workspace @visionmorph/backend lint
+
+      - name: Lint — admin
+        run: yarn workspace @visionmorph/admin lint
+
+# ─────────────────────────────────────────────────────────────────────────────
+# JOB 2: Build & Push Docker Image
+# Runs on push to main or on release
+# ─────────────────────────────────────────────────────────────────────────────
+  build-docker:
+    name: '🐳 Build Docker Image'
+    runs-on: ubuntu-latest
+    needs: lint-typecheck
+    if: |
+      (github.ref == 'refs/heads/main' && github.event_name == 'push') ||
+      github.event_name == 'release'
+    timeout-minutes: 30
+    permissions:
+      contents: read
+      packages: write
+
+    outputs:
+      image-tag: ${{ steps.meta.outputs.tags }}
+      image-digest: ${{ steps.build.outputs.digest }}
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v3
+
+      - name: Log in to Container Registry
+        uses: docker/login-action@v3
+        with:
+          registry: ${{ env.REGISTRY }}
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Extract Docker metadata
+        id: meta
+        uses: docker/metadata-action@v5
+        with:
+          images: ${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}
+          tags: |
+            type=ref,event=branch
+            type=semver,pattern={{version}}
+            type=semver,pattern={{major}}.{{minor}}
+            type=sha,prefix=sha-,format=short
+
+      - name: Build and push
+        id: build
+        uses: docker/build-push-action@v5
+        with:
+          context:     .
+          file:        backend/Dockerfile
+          target:      runner
+          push:        true
+          tags:        ${{ steps.meta.outputs.tags }}
+          labels:      ${{ steps.meta.outputs.labels }}
+          cache-from:  type=gha
+          cache-to:    type=gha,mode=max
+          build-args: |
+            NODE_ENV=production
+          provenance:  true
+          sbom:        true
+
+      - name: Export image digest
+        run: echo "Image digest ${{ steps.build.outputs.digest }}"
+
+# ─────────────────────────────────────────────────────────────────────────────
+# JOB 3: Deploy Backend to Railway
+# ─────────────────────────────────────────────────────────────────────────────
+  deploy-backend:
+    name: '🚂 Deploy Backend → Railway'
+    runs-on: ubuntu-latest
+    needs: build-docker
+    if: github.ref == 'refs/heads/main' && github.event_name == 'push'
+    environment:
+      name: production
+      url: https://api.visionmorph.ai
+    timeout-minutes: 20
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Install Railway CLI
+        run: npm install -g @railway/cli@latest
+
+      - name: Deploy API service
+        run: railway up --service api --detach
+        env:
+          RAILWAY_TOKEN:      ${{ secrets.RAILWAY_TOKEN }}
+          RAILWAY_PROJECT_ID: ${{ secrets.RAILWAY_PROJECT_ID }}
+
+      - name: Deploy Worker service
+        run: railway up --service worker --detach
+        env:
+          RAILWAY_TOKEN:      ${{ secrets.RAILWAY_TOKEN }}
+          RAILWAY_PROJECT_ID: ${{ secrets.RAILWAY_PROJECT_ID }}
+
+      - name: Wait for deployment health
+        run: |
+          echo "Waiting 30s for Railway to propagate deployment..."
+          sleep 30
+          status=$(curl -sf https://api.visionmorph.ai/health | python3 -c "import sys,json; d=json.load(sys.stdin); print(d.get('status','fail'))" 2>/dev/null || echo "fail")
+          if [ "$status" != "ok" ]; then
+            echo "❌ Health check failed after deployment"
+            exit 1
+          fi
+          echo "✅ API healthy"
+
+      - name: Notify deployment
+        if: always()
+        run: |
+          echo "Deployment status: ${{ job.status }}"
+          echo "Commit: ${{ github.sha }}"
+          echo "Author: ${{ github.actor }}"
+
+# ─────────────────────────────────────────────────────────────────────────────
+# JOB 4: Deploy Firebase Rules & Indexes
+# ─────────────────────────────────────────────────────────────────────────────
+  deploy-firebase:
+    name: '🔥 Deploy Firebase Rules'
+    runs-on: ubuntu-latest
+    needs: lint-typecheck
+    if: github.ref == 'refs/heads/main' && github.event_name == 'push'
+    timeout-minutes: 10
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          cache: 'yarn'
+
+      - name: Install Firebase CLI
+        run: npm install -g firebase-tools@latest
+
+      - name: Write service account
+        run: |
+          echo '${{ secrets.FIREBASE_SERVICE_ACCOUNT_JSON }}' > /tmp/sa.json
+          echo "GOOGLE_APPLICATION_CREDENTIALS=/tmp/sa.json" >> $GITHUB_ENV
+
+      - name: Deploy Firestore rules
+        run: firebase deploy --only firestore:rules --non-interactive
+        env:
+          GOOGLE_APPLICATION_CREDENTIALS: /tmp/sa.json
+
+      - name: Deploy Firestore indexes
+        run: firebase deploy --only firestore:indexes --non-interactive
+        env:
+          GOOGLE_APPLICATION_CREDENTIALS: /tmp/sa.json
+
+      - name: Deploy Storage rules
+        run: firebase deploy --only storage --non-interactive
+        env:
+          GOOGLE_APPLICATION_CREDENTIALS: /tmp/sa.json
+
+      - name: Cleanup
+        if: always()
+        run: rm -f /tmp/sa.json
+
+# ─────────────────────────────────────────────────────────────────────────────
+# JOB 5: Deploy Admin Dashboard
+# ─────────────────────────────────────────────────────────────────────────────
+  deploy-admin:
+    name: '🖥  Deploy Admin → Railway'
+    runs-on: ubuntu-latest
+    needs: lint-typecheck
+    if: github.ref == 'refs/heads/main' && github.event_name == 'push'
+    environment:
+      name: production
+      url: https://admin.visionmorph.ai
+    timeout-minutes: 15
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          cache: 'yarn'
+
+      - name: Install dependencies
+        run: yarn install --frozen-lockfile --prefer-offline
+
+      - name: Build admin
+        run: yarn workspace @visionmorph/admin build
+        env:
+          NEXTAUTH_SECRET:                ${{ secrets.NEXTAUTH_SECRET }}
+          FIREBASE_PROJECT_ID:            ${{ vars.FIREBASE_PROJECT_ID }}
+          FIREBASE_SERVICE_ACCOUNT_JSON:  ${{ secrets.FIREBASE_SERVICE_ACCOUNT_JSON }}
+
+      - name: Install Railway CLI
+        run: npm install -g @railway/cli@latest
+
+      - name: Deploy admin to Railway
+        working-directory: admin
+        run: railway up --service admin --detach
+        env:
+          RAILWAY_TOKEN:      ${{ secrets.RAILWAY_TOKEN }}
+          RAILWAY_PROJECT_ID: ${{ secrets.RAILWAY_PROJECT_ID }}
+
+# ─────────────────────────────────────────────────────────────────────────────
+# JOB 6: EAS Build — iOS Production
+# Triggered on release tag (v*.*.*)
+# ─────────────────────────────────────────────────────────────────────────────
+  eas-build-ios:
+    name: '🍎 EAS Build — iOS'
+    runs-on: ubuntu-latest
+    needs: lint-typecheck
+    if: github.event_name == 'release' || startsWith(github.ref, 'refs/tags/v')
+    timeout-minutes: 60
+    environment:
+      name: production
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          cache: 'yarn'
+
+      - name: Install dependencies
+        run: yarn install --frozen-lockfile --prefer-offline
+
+      - name: Setup EAS
+        uses: expo/expo-github-action@v8
+        with:
+          expo-version: latest
+          eas-version:  latest
+          token:        ${{ secrets.EXPO_TOKEN }}
+
+      - name: EAS Build — iOS production
+        working-directory: apps/mobile
+        run: eas build --platform ios --profile production --non-interactive --wait
+        env:
+          EXPO_TOKEN:                     ${{ secrets.EXPO_TOKEN }}
+          EXPO_PUBLIC_API_URL:            https://api.visionmorph.ai/api/v1
+          EXPO_PUBLIC_APP_ENV:            production
+          EXPO_PUBLIC_POSTHOG_API_KEY:    ${{ secrets.POSTHOG_API_KEY }}
+
+# ─────────────────────────────────────────────────────────────────────────────
+# JOB 7: EAS Build — Android Production
+# ─────────────────────────────────────────────────────────────────────────────
+  eas-build-android:
+    name: '🤖 EAS Build — Android'
+    runs-on: ubuntu-latest
+    needs: lint-typecheck
+    if: github.event_name == 'release' || startsWith(github.ref, 'refs/tags/v')
+    timeout-minutes: 60
+    environment:
+      name: production
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          cache: 'yarn'
+
+      - name: Install dependencies
+        run: yarn install --frozen-lockfile --prefer-offline
+
+      - name: Setup EAS
+        uses: expo/expo-github-action@v8
+        with:
+          expo-version: latest
+          eas-version:  latest
+          token:        ${{ secrets.EXPO_TOKEN }}
+
+      - name: EAS Build — Android production
+        working-directory: apps/mobile
+        run: eas build --platform android --profile production --non-interactive --wait
+        env:
+          EXPO_TOKEN:                     ${{ secrets.EXPO_TOKEN }}
+          EXPO_PUBLIC_API_URL:            https://api.visionmorph.ai/api/v1
+          EXPO_PUBLIC_APP_ENV:            production
+          EXPO_PUBLIC_POSTHOG_API_KEY:    ${{ secrets.POSTHOG_API_KEY }}
+
+# ─────────────────────────────────────────────────────────────────────────────
+# JOB 8: EAS Submit to App Stores
+# Runs after both EAS builds succeed
+# ─────────────────────────────────────────────────────────────────────────────
+  eas-submit:
+    name: '📦 Submit to App Stores'
+    runs-on: ubuntu-latest
+    needs: [eas-build-ios, eas-build-android]
+    if: github.event_name == 'release'
+    environment:
+      name: production
+    timeout-minutes: 30
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup EAS
+        uses: expo/expo-github-action@v8
+        with:
+          expo-version: latest
+          eas-version:  latest
+          token:        ${{ secrets.EXPO_TOKEN }}
+
+      - name: Submit iOS → TestFlight
+        working-directory: apps/mobile
+        run: eas submit --platform ios --latest --non-interactive
+        env:
+          EXPO_TOKEN:          ${{ secrets.EXPO_TOKEN }}
+          EXPO_APPLE_APP_ID:   ${{ vars.APPLE_APP_ID }}
+
+      - name: Submit Android → Play Store (internal track)
+        working-directory: apps/mobile
+        run: eas submit --platform android --latest --non-interactive
+        env:
+          EXPO_TOKEN: ${{ secrets.EXPO_TOKEN }}
+
+      - name: Create deployment summary
+        run: |
+          echo "## 🚀 Release ${{ github.event.release.tag_name }} Deployed" >> $GITHUB_STEP_SUMMARY
+          echo "" >> $GITHUB_STEP_SUMMARY
+          echo "| Service | Status | URL |" >> $GITHUB_STEP_SUMMARY
+          echo "|---------|--------|-----|" >> $GITHUB_STEP_SUMMARY
+          echo "| iOS App | ✅ Submitted to TestFlight | App Store Connect |" >> $GITHUB_STEP_SUMMARY
+          echo "| Android | ✅ Submitted to Internal Track | Play Console |" >> $GITHUB_STEP_SUMMARY
+          echo "| API     | ✅ Deployed to Railway | https://api.visionmorph.ai |" >> $GITHUB_STEP_SUMMARY

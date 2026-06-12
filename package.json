@@ -1,0 +1,48 @@
+{
+  "name": "visionmorph-ai",
+  "version": "1.0.0",
+  "private": true,
+"workspaces": {
+  "packages": [
+    "apps/mobile",
+    "packages/shared",
+    "backend",
+    "admin"
+  ],
+  "nohoist": [
+    "**/react-native",
+    "**/react-native/**",
+    "**/@react-native/**",
+    "**/@react-native/**/**"
+  ]
+},
+  
+  "scripts": {
+    "mobile": "yarn workspace @visionmorph/mobile start",
+    "mobile:ios": "yarn workspace @visionmorph/mobile ios",
+    "mobile:android": "yarn workspace @visionmorph/mobile android",
+    "mobile:pod-install": "yarn workspace @visionmorph/mobile pod-install",
+    "backend": "yarn workspace @visionmorph/backend dev",
+    "backend:build": "yarn workspace @visionmorph/backend build",
+    "backend:start": "yarn workspace @visionmorph/backend start",
+    "admin": "yarn workspace @visionmorph/admin dev",
+    "type-check": "yarn workspaces run type-check",
+    "lint": "yarn workspaces run lint",
+    "clean": "yarn workspaces run clean && rm -rf node_modules"
+  },
+  "devDependencies": {
+    "@typescript-eslint/eslint-plugin": "^7.18.0",
+    "@typescript-eslint/parser": "^7.18.0",
+    "eslint": "^8.57.0",
+    "prettier": "^3.3.3",
+    "typescript": "^5.5.4"
+  },
+  "engines": {
+    "node": ">=20.0.0",
+    "yarn": ">=1.22.0"
+  },
+  "dependencies": {
+    "react-native-svg": "^15.15.5",
+    "react-native-svg-transformer": "^1.5.3"
+  }
+}

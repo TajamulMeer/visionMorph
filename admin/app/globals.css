@@ -1,0 +1,73 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+@layer base {
+  :root {
+    color-scheme: dark;
+  }
+
+  * {
+    box-sizing: border-box;
+  }
+
+  body {
+    background-color: #050508;
+    color: #fafafa;
+    -webkit-font-smoothing: antialiased;
+    -moz-osx-font-smoothing: grayscale;
+  }
+
+  /* Custom scrollbar */
+  ::-webkit-scrollbar {
+    width: 6px;
+    height: 6px;
+  }
+  ::-webkit-scrollbar-track {
+    background: transparent;
+  }
+  ::-webkit-scrollbar-thumb {
+    background: rgba(255, 255, 255, 0.1);
+    border-radius: 999px;
+  }
+  ::-webkit-scrollbar-thumb:hover {
+    background: rgba(255, 255, 255, 0.15);
+  }
+}
+
+@layer components {
+  /* Active nav link */
+  .nav-active {
+    @apply text-white bg-brand-600/15 border border-brand-600/20;
+  }
+
+  /* Glow border on hover for cards */
+  .card-hover {
+    @apply hover:border-brand-600/30 hover:shadow-glow-purple transition-all duration-200;
+  }
+
+  /* Gradient text */
+  .gradient-text {
+    @apply bg-gradient-to-r from-brand-300 to-neon bg-clip-text text-transparent;
+  }
+
+  /* Recharts overrides for dark mode */
+  .recharts-cartesian-grid-horizontal line,
+  .recharts-cartesian-grid-vertical line {
+    stroke: rgba(255, 255, 255, 0.05) !important;
+  }
+
+  .recharts-tooltip-wrapper {
+    outline: none !important;
+  }
+}
+
+@layer utilities {
+  .text-dim {
+    @apply text-zinc-500;
+  }
+
+  .border-subtle {
+    @apply border-white/[0.06];
+  }
+}
